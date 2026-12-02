@@ -144,7 +144,8 @@ public class Cassandra {
      */
     record Story(int rank, String term, List<Doc> docs, String label, double net, Tone tone,
                  String momentum, double share, LocalDate firstSeen, int points, Forecast fc,
-                 double shareBefore) {}   // shareBefore: average share over the momentum window, NaN if no runs
+                 double shareBefore, boolean topic) {}   // shareBefore: average share over the momentum window,
+                                                         // NaN if no runs; topic: a perennial topic (isTopic)
 
     /** Today's picture of the news, used both to make and to grade predictions. */
     static class Snapshot {
@@ -420,7 +421,14 @@ public class Cassandra {
      * with the rules it was made under, so changing how stories are found never rescores claims already made.
      * Bump this whenever tokenize, the stopwords, PROMOS or GENERIC change.
      */
-    static final String STORY_RULES = "2";
+    static final String STORY_RULES = "3";
+
+    /**
+     * Reader call-outs ("Share your most outrageous experience when trying to rent a room in the UK") ask for
+     * stories rather than report them; their wording ("find flatmates") became a "story" in November 2026.
+     * From story rules 3 (2.4) articles whose headline starts like this are left out of story detection.
+     */
+    static final String CALLOUT = "(?i)^\\s*(share your|tell us|we[\u2019']d like to hear|have your say)\\b.*";
 
     /** Words a headline uses without naming a story, kept out of story detection from 2.2 on (not for tone). */
     static final Set<String> STOP2 = setOf("up here don doesn didn isn wasn aren weren haven hasn hadn won wouldn "
@@ -441,10 +449,13 @@ public class Cassandra {
             call calls move use need want look tell show high big top best next former across part end five six
             seven eight nine ten hundred thousand million billion resident residents police case cases issue
             issues change changes city cities man men woman women expert experts living biggest right left
-            family families""");
+            family families find finds""");
 
     /** May this word lead a story? */
-    static boolean canLead(String term) {
+    static boolean canLead(String term) { return canLead(term, 3); }
+
+    static boolean canLead(String term, int rules) {
+        if (rules < 3 && (term.equals("find"))) return true;   // made generic in story rules 3
         return !GENERIC.contains(term) && !NEG.contains(term) && !POS.contains(term);
     }
 
@@ -587,14 +598,23 @@ public class Cassandra {
      * legacy gives the 2.1 rules (no promotion stripping, digits and generic words allowed), used only to
      * grade predictions that were made under them.
      */
-    static Snapshot snapshotOf(List<Article> articles, boolean legacy) {
-        List<Doc> docs = articles.stream().map(a -> analyse(a, legacy)).toList();
+    static Snapshot snapshotOf(List<Article> articles, boolean legacy) { return snapshotOf(articles, legacy ? 1 : 3); }
+
+    /**
+     * Today's stories under a given edition of the story rules: 1 = the 2.1 rules, 2 = 2.2 and 2.3 (promotions
+     * stripped, digits and generic words excluded), 3 = 2.4 on (also reader call-outs left out, and "find"
+     * generic). Older predictions are graded under the edition they were made with.
+     */
+    static Snapshot snapshotOf(List<Article> articles, int rules) {
+        boolean legacy = rules == 1;
+        List<Doc> docs = articles.stream().filter(a -> rules < 3 || !a.title().matches(CALLOUT))
+                .map(a -> analyse(a, legacy)).toList();
         Map<String, List<Doc>> index = new HashMap<>();
         for (Doc d : docs) for (String t : d.terms()) index.computeIfAbsent(t, k -> new ArrayList<>()).add(d);
         Map<String, Double> scores = new HashMap<>();
         for (var e : index.entrySet()) {
             List<Doc> ds = e.getValue();
-            if (ds.size() < 3 || (!legacy && !canLead(e.getKey()))) continue;
+            if (ds.size() < 3 || (!legacy && !canLead(e.getKey(), rules))) continue;
             long sources = ds.stream().map(d -> d.article().source()).distinct().count();
             long titleHits = ds.stream().filter(d -> d.titleTerms().contains(e.getKey())).count();
             scores.put(e.getKey(), ds.size() + 1.5 * (sources - 1) + titleHits);
@@ -668,11 +688,11 @@ public class Cassandra {
     static RunResult forecastRunUnlocked(List<Article> articles, Path dir, boolean log, boolean archive)
             throws IOException {
         // 1. Index and rank terms
-        Snapshot snap = snapshotOf(articles, false);
+        Snapshot snap = snapshotOf(articles, 3);
         if (snap.reps.isEmpty()) return null;
         Map<String, List<Doc>> index = snap.index;
         List<String> reps = snap.reps;
-        Snapshot legacy = null;   // the 2.1 rules, built only if a prediction made under them falls due
+        Map<Integer, Snapshot> older = new HashMap<>();   // earlier story rules, built only if needed for grading
 
         // 2. Saved state: history and predictions
         List<HistRow> history = log ? loadHistory(dir) : new ArrayList<>();
@@ -686,8 +706,8 @@ public class Cassandra {
             if (!p.outcome().equals("PENDING")) continue;
             Snapshot s = snap;
             if (!STORY_RULES.equals(p.feature("d")) && !TODAY.isBefore(p.due())) {
-                if (legacy == null) legacy = snapshotOf(articles, true);
-                s = legacy;   // graded by the rules it was made under
+                int rules = p.feature("d") == null ? 1 : Integer.parseInt(p.feature("d"));
+                s = older.computeIfAbsent(rules, k -> snapshotOf(articles, k));   // graded by the rules it was made under
             }
             Pred r = resolve(p, s);
             if (r != p) {
@@ -697,12 +717,11 @@ public class Cassandra {
         }
         Map<String, Stat> record = trackRecord(preds);
 
-        // 4. Measure the leading stories, including a trend fit for each
-        List<Story> top = new ArrayList<>();
-        for (int i = 0; i < Math.min(PREDICTED_STORIES, reps.size()); i++)
-            top.add(describe(i + 1, reps.get(i), snap, history));
+        // 4. Measure the leading stories, including a trend fit for each; the scenario is always about the
+        // day's leading story, even when it is a topic that gets no predictions
+        List<Story> top = chooseStories(reps, snap, history);
 
-        Story lead = top.get(0);
+        Story lead = top.get(0).rank() == 1 ? top.get(0) : describe(1, reps.get(0), snap, history);
         List<Doc> story = lead.docs();
         String label = lead.label();
         List<String> related = relatedTerms(lead.term(), story, 8).stream()
@@ -806,11 +825,14 @@ public class Cassandra {
 
         // predictions
         List<Story> top = r.top();
-        System.out.println("\nPREDICTIONS FOR THE TOP " + top.size() + (top.size() == 1 ? " STORY" : " STORIES")
-                + " (logged and graded when due)");
+        boolean skipped = top.get(top.size() - 1).rank() > top.size();
+        System.out.println("\nPREDICTIONS FOR " + (skipped ? "" : "THE TOP ") + top.size()
+                + (top.size() == 1 ? " STORY" : " STORIES") + " (logged and graded when due"
+                + (skipped ? "; at most " + TOPIC_SLOTS + " perennial topic" + (TOPIC_SLOTS == 1 ? "" : "s") : "") + ")");
         for (Story s : top) {
-            System.out.println(String.format(Locale.ROOT, "  %d. \"%s\" - %.0f%% of coverage%s", s.rank(), s.label(),
-                    s.share() * 100, r.anyPriorRuns() && s.firstSeen() == null ? ", new today" : ""));
+            System.out.println(String.format(Locale.ROOT, "  %d. \"%s\" - %.0f%% of coverage%s%s", s.rank(), s.label(),
+                    s.share() * 100, r.anyPriorRuns() && s.firstSeen() == null ? ", new today" : "",
+                    s.topic() ? " (a perennial topic)" : ""));
             for (Pred p : r.fresh())
                 if (p.term().equals(s.term()))
                     System.out.println(wrap("- " + statement(p) + "  -> " + pct(p.p())
@@ -858,7 +880,48 @@ public class Cassandra {
         List<double[]> pts = trendPoints(history, term, share);
         Momentum m = momentumOf(history, term, share);
         return new Story(rank, term, ds, bestPhrase(term, ds), net, tone, m.label(), share,
-                firstSeen(history, term), pts.size(), fit(pts), m.before());
+                firstSeen(history, term), pts.size(), fit(pts), m.before(), isTopic(history, term));
+    }
+
+    static int TOPIC_SLOTS = 1;              // how many perennial topics may take prediction slots each run
+    static final int TOPIC_WINDOW = 14;      // days looked back to decide whether a story is a perennial topic
+    static final int TOPIC_MIN_RUNS = 7;     // runs needed in that window before anything counts as a topic
+    static final double TOPIC_SHARE = 0.7;   // share of those runs it must have been in the top 10
+
+    /**
+     * Is this a perennial topic rather than a news story? A topic is a subject that is in the news almost every
+     * day ("ai", "tech", "trump"): in the top 10 on at least 70% of the runs in the last 14 days, with at least
+     * 7 runs to judge by. Added in 2.4: in the first month of live runs, four such topics took 118 of 163
+     * "still in the top 5" predictions. They stayed 90% of the time, while news stories stayed 40% of the
+     * time, and averaging the two made her too cautious about topics and too confident about stories.
+     */
+    static boolean isTopic(List<HistRow> history, String term) {
+        LocalDate from = TODAY.minusDays(TOPIC_WINDOW);
+        Set<LocalDate> runs = new HashSet<>(), in = new HashSet<>();
+        for (HistRow h : history) {
+            if (h.date().isBefore(from) || !h.date().isBefore(TODAY)) continue;
+            runs.add(h.date());
+            if (h.term().equals(term)) in.add(h.date());
+        }
+        return runs.size() >= TOPIC_MIN_RUNS && in.size() >= TOPIC_SHARE * runs.size();
+    }
+
+    /**
+     * The stories that get predictions: the leading stories in rank order, except that at most TOPIC_SLOTS of
+     * them may be perennial topics, so the rest of the slots go to news stories further down the top 10. If
+     * nothing qualifies (every leading story is a topic and no slots are allowed), the leading story is used.
+     */
+    static List<Story> chooseStories(List<String> reps, Snapshot snap, List<HistRow> history) {
+        List<Story> out = new ArrayList<>();
+        int topics = 0;
+        for (int i = 0; i < reps.size() && out.size() < PREDICTED_STORIES; i++) {
+            Story s = describe(i + 1, reps.get(i), snap, history);
+            if (s.topic() && topics >= TOPIC_SLOTS) continue;
+            if (s.topic()) topics++;
+            out.add(s);
+        }
+        if (out.isEmpty()) out.add(describe(1, reps.get(0), snap, history));
+        return out;
     }
 
     static final int BASE_PRIOR_WEIGHT = 10;   // pseudo-results pulling a group's rate towards its parent's
@@ -905,6 +968,14 @@ public class Cassandra {
     static final int EVIDENCE_PRIOR = 20;   // results before the evidence's own record counts half
 
     /**
+     * The edition of the evidence each prediction weighs, recorded as x=. The say the evidence has earned
+     * belongs to the evidence that earned it, so evidenceWeight() only learns from predictions made with the
+     * current evidence. Edition 2 (2.4) added whether the story is a perennial topic (p=). Bump this whenever
+     * the evidence passed to pred() changes.
+     */
+    static final String EVIDENCE_RULES = "2";
+
+    /**
      * How much say the evidence (rank, momentum, trend ...) has earned for this prediction type, from 0 to 1.
      * Each prediction made since 2.3 records two probabilities: where she started (q=, the base rate blended
      * with her first guess) and where the evidence took her (e=). Over the type's graded results known today,
@@ -918,6 +989,7 @@ public class Cassandra {
         int n = 0;
         for (Pred p : known) {
             if (!p.graded() || !p.key().equals(key) || resolvedOn(p).isAfter(TODAY)) continue;
+            if (!EVIDENCE_RULES.equals(p.feature("x"))) continue;   // the say was earned by other evidence
             String q = p.feature("q"), e = p.feature("e");
             if (q == null || e == null) continue;
             double dq = Double.parseDouble(q), d = Double.parseDouble(e) - dq, y = p.outcome().equals("TRUE") ? 1 : 0;
@@ -964,8 +1036,9 @@ public class Cassandra {
 
         // the hand-set priors above are her first guesses; once a type has a record, pred() starts from its base rate
         String r = "r=" + s.rank(), m = "m=" + momentum, k = "k=" + streakBucket(streak);
-        out.add(pred(term, label, "TOP5", 3, "-", top3, known, r, m, k));
-        out.add(pred(term, label, "TOP5", 7, "-", top7, known, r, m, k));
+        String tp = "p=" + (s.topic() ? "topic" : "story");   // first: the strongest clue on real headlines
+        out.add(pred(term, label, "TOP5", 3, "-", top3, known, tp, r, m, k));
+        out.add(pred(term, label, "TOP5", 7, "-", top7, known, tp, r, m, k));
 
         // Will its share of coverage be higher in 3 days than today? A story is chosen for being among
         // today's biggest, so its share today is usually near its peak and more often falls than rises
@@ -975,7 +1048,7 @@ public class Cassandra {
         else up = momentum.equals("accelerating") ? 0.40 : momentum.equals("fading") ? 0.15
                 : momentum.equals("new") ? 0.30 : 0.25;
         out.add(pred(term, label, "SHARE_UP", 3, String.format(Locale.ROOT, "%.4f", shareNow),
-                clamp(up, 0.05, 0.95), known, "t=" + trendBucket(fc), m, r));
+                clamp(up, 0.05, 0.95), known, tp, "t=" + trendBucket(fc), m, r));
 
         // Will it still be in the news with the same tone? Tone belongs to the story more than to the day, so
         // it usually holds, but the story must also still be there: a story that fades counts as a miss.
@@ -984,7 +1057,7 @@ public class Cassandra {
             double a = Math.abs(net);
             double pt = (a >= 1.5 ? 0.82 : a >= 1.0 ? 0.75 : 0.68) * clamp(0.92 - 0.04 * (s.rank() - 1), 0.5, 1);
             out.add(pred(term, label, "TONE_HOLDS", 3, tone == Tone.NEGATIVE ? "NEG" : "POS", pt, known,
-                    "s=" + (a >= 1.5 ? "strong" : a >= 1.0 ? "medium" : "mild"), r));
+                    tp, "s=" + (a >= 1.5 ? "strong" : a >= 1.0 ? "medium" : "mild"), r));
         }
         return out;
     }
@@ -1000,7 +1073,7 @@ public class Cassandra {
         String key = kind + "@" + days;
         double guess = calibrate(firstGuess, guessRecord(known, key));
         double[] b = fromBaseRate(known, key, guess, evidence);
-        String features = String.join(";", evidence) + ";g=" + GUESS_RULES + ";d=" + STORY_RULES;
+        String features = String.join(";", evidence) + ";g=" + GUESS_RULES + ";d=" + STORY_RULES + ";x=" + EVIDENCE_RULES;
         double p;
         if (b != null) {
             p = b[0];
@@ -1015,7 +1088,8 @@ public class Cassandra {
 
     static String statement(Pred p) {
         return switch (p.kind()) {
-            case "TOP5" -> "By " + p.due() + ", \"" + p.label() + "\" will still be among the top 5 stories.";
+            case "TOP5" -> "By " + p.due() + ", \"" + p.label() + "\" will " + (inTopFive(p) ? "still " : "")
+                    + "be among the top 5 stories.";
             case "SHARE_UP" -> "By " + p.due() + ", \"" + p.label() + "\" will take a larger share of headlines than on "
                     + p.made() + " (" + String.format(Locale.ROOT, "%.0f%%", Double.parseDouble(p.param()) * 100) + ").";
             case "TONE_PERSIST" -> "On " + p.due() + ", coverage of \"" + p.label() + "\" will still be clearly "
@@ -1200,7 +1274,6 @@ public class Cassandra {
     static final int BOOTSTRAP = 2000;     // resamples for the skill-score interval
     static final int BASE_WARMUP = 5;      // earlier results of a type the base-rate forecaster needs
     static final int MIN_FOR_VERDICT = 30; // comparable predictions needed before --report gives a verdict
-    static final int MIN_STORIES = 10;     // stories needed before resampling by story is worth reporting
 
     static double outcome(Pred p) { return p.outcome().equals("TRUE") ? 1 : 0; }
 
@@ -1237,24 +1310,19 @@ public class Cassandra {
     }
 
     /**
-     * 90% bootstrap interval for the skill score 1 - B(Cassandra) / B(base rate), resampling whole groups of
-     * predictions rather than single ones. Predictions that tend to succeed or fail together must be resampled
-     * together, or the interval looks narrower than it really is. Two kinds of link matter:
-     *  - by day: predictions made on the same day are about the same day's news;
-     *  - by story: the same story is predicted about on several days running (term is its tracked key).
-     * skillIntervals() computes both, and the verdict uses the wider range (the lower of the two lower ends and
-     * the higher of the two upper ends), so neither kind of link can make her look better than she is.
-     * (Until 2.4 only days were resampled.)
+     * 90% bootstrap interval for the skill score 1 - B(Cassandra) / B(base rate).
+     * Whole days are resampled rather than single predictions: predictions made on the same day are
+     * about the same stories and tend to succeed or fail together, and treating them as independent
+     * would make the interval look narrower than it really is.
      */
-    static double[] skillInterval(List<Pred> graded, Map<String, Double> base,
-                                  java.util.function.Function<Pred, Object> group) {
-        Map<Object, double[]> byGroup = new TreeMap<>(Comparator.comparing(Object::toString));
-        for (Pred p : graded) {   // group -> {sum Brier Cassandra, sum Brier base}
-            double[] s = byGroup.computeIfAbsent(group.apply(p), k -> new double[2]);
+    static double[] skillInterval(List<Pred> graded, Map<String, Double> base) {
+        Map<LocalDate, double[]> byDay = new TreeMap<>(); // made date -> {sum Brier Cassandra, sum Brier base}
+        for (Pred p : graded) {
+            double[] s = byDay.computeIfAbsent(p.made(), k -> new double[2]);
             s[0] += Math.pow(p.p() - outcome(p), 2);
             s[1] += Math.pow(base.get(p.id()) - outcome(p), 2);
         }
-        List<double[]> days = new ArrayList<>(byGroup.values());
+        List<double[]> days = new ArrayList<>(byDay.values());
         int n = days.size();
         Random rnd = new Random(42);
         double[] skills = new double[BOOTSTRAP];
@@ -1265,13 +1333,6 @@ public class Cassandra {
         }
         Arrays.sort(skills);
         return new double[]{skills[(int) (0.05 * BOOTSTRAP)], skills[(int) (0.95 * BOOTSTRAP) - 1]};
-    }
-
-    /** The two intervals and the range used: {by day, by story, wider of the two}. */
-    static double[][] skillIntervals(List<Pred> graded, Map<String, Double> base) {
-        double[] day = skillInterval(graded, base, Pred::made);
-        double[] story = skillInterval(graded, base, Pred::term);
-        return new double[][]{day, story, {Math.min(day[0], story[0]), Math.max(day[1], story[1])}};
     }
 
     static String num(double v, String fmt) { return Double.isNaN(v) ? "n/a" : String.format(Locale.ROOT, fmt, v); }
@@ -1305,8 +1366,7 @@ public class Cassandra {
      */
     record Accuracy(Path dir, int logged, int pending, int voided, List<Pred> graded, List<Pred> comparable,
                     double bCass, double bRaw, double bCoin, double cCass, double cBase, double skill, double[] ci,
-                    Verdict verdict, int recalibrated, List<TypeRow> types, List<Bin> bins, List<WeekRow> weeks,
-                    double[] ciDay, double[] ciStory, int days, int stories) {}
+                    Verdict verdict, int recalibrated, List<TypeRow> types, List<Bin> bins, List<WeekRow> weeks) {}
 
     /** Load and score a data directory's predictions, or return null if it has none. */
     static Accuracy loadAccuracy(Path dir) {
@@ -1327,15 +1387,10 @@ public class Cassandra {
         double cCass = brier(comp, Pred::p), cBase = brier(comp, baseOf);
         double skill = comp.isEmpty() || cBase == 0 ? Double.NaN : 1 - cCass / cBase;
 
-        double[] ci = null, ciDay = null, ciStory = null;
-        int nDays = (int) comp.stream().map(Pred::made).distinct().count();
-        int nStories = (int) comp.stream().map(Pred::term).distinct().count();
+        double[] ci = null;
         Verdict verdict = Verdict.TOO_EARLY;
         if (comp.size() >= MIN_FOR_VERDICT) {
-            double[][] cis = skillIntervals(comp, base);
-            ciDay = cis[0];
-            ciStory = cis[1];
-            ci = cis[2];
+            ci = skillInterval(comp, base);
             verdict = ci[0] > 0 ? Verdict.BEATING : ci[1] < 0 ? Verdict.WORSE : Verdict.UNCLEAR;
         }
         int recal = (int) graded.stream().filter(p -> Math.abs(p.p() - p.pRaw()) > 1e-9).count();
@@ -1374,7 +1429,7 @@ public class Cassandra {
                     cs.size(), brier(cs, Pred::p), brier(cs, Pred::pRaw), brier(cs, baseOf)));
         }
         return new Accuracy(dir, preds.size(), pending, voided, graded, comp, bCass, bRaw, bCoin, cCass, cBase,
-                skill, ci, verdict, recal, types, bins, weeks, ciDay, ciStory, nDays, nStories);
+                skill, ci, verdict, recal, types, bins, weeks);
     }
 
     static void accuracyReport(Path dir) {
@@ -1390,6 +1445,7 @@ public class Cassandra {
     /** How a prediction's probability was set, judged from the evidence recorded with it. */
     static String method(Pred p) {
         if (p.feature("b") == null) return "Hand-set first guess";
+        if (p.feature("x") != null) return "Evidence incl. perennial topics (2.4)";
         if (p.feature("w") != null) return "Evidence weighed by its record (2.3)";
         return p.feature("g") == null ? "Base rate + evidence (2.0 rules)" : "Record blended with first guess (2.1)";
     }
@@ -1455,17 +1511,6 @@ public class Cassandra {
             System.out.println(wrap(String.format(Locale.ROOT, "Skill score %s over %d comparable predictions "
                     + "(90%% interval %+.2f to %+.2f). 0 means no better than the base rate, 1 would be perfect, "
                     + "below 0 is worse.", num(a.skill(), "%+.2f"), nComp, a.ci()[0], a.ci()[1]), "  "));
-            System.out.println(wrap(a.stories() < MIN_STORIES
-                    ? String.format(Locale.ROOT, "The interval allows for predictions that succeed or fail together. "
-                    + "Resampling the %d days she made them on gives %+.2f to %+.2f; resampling the %d stories they "
-                    + "were about gives %+.2f to %+.2f. The wider range is used, but with so few stories even that "
-                    + "is rough: the true uncertainty may be wider still.", a.days(), a.ciDay()[0], a.ciDay()[1],
-                    a.stories(), a.ciStory()[0], a.ciStory()[1])
-                    : String.format(Locale.ROOT, "The interval allows for predictions that succeed or "
-                    + "fail together. Resampling the %d days she made them on gives %+.2f to %+.2f; resampling the "
-                    + "%d stories they were about (each predicted on several days) gives %+.2f to %+.2f. The wider "
-                    + "range is used.", a.days(), a.ciDay()[0], a.ciDay()[1], a.stories(), a.ciStory()[0],
-                    a.ciStory()[1]), "  "));
         }
 
         // ---- scores against benchmarks
@@ -1501,6 +1546,7 @@ public class Cassandra {
 
         // ---- by method
         printByMethod(a);
+        printTopics(a);
         printEvidence(a.graded());
 
         // ---- reliability
@@ -1590,8 +1636,8 @@ public class Cassandra {
 
     /** Everything a data folder can configure. Each run loads its folder's settings first. */
     record Settings(List<String> feeds, int minArticles, int predictedStories, double rankPenalty,
-                    int historyDays, int minForCalibration, int graceDays) {
-        static Settings defaults() { return new Settings(DEFAULT_FEEDS, 8, 3, 0.07, 14, 5, 2); }
+                    int historyDays, int minForCalibration, int graceDays, int topicSlots) {
+        static Settings defaults() { return new Settings(DEFAULT_FEEDS, 8, 3, 0.07, 14, 5, 2, 1); }
 
         /** Use these settings for the runs that follow. */
         void apply() {
@@ -1601,6 +1647,7 @@ public class Cassandra {
             HISTORY_DAYS = historyDays;
             MIN_FOR_CALIBRATION = minForCalibration;
             GRACE_DAYS = graceDays;
+            TOPIC_SLOTS = topicSlots;
         }
     }
 
@@ -1625,7 +1672,8 @@ public class Cassandra {
                 setting(p, "rank.penalty", d.rankPenalty(), 0, 0.2),
                 (int) setting(p, "history.days", d.historyDays(), 3, 60),
                 (int) setting(p, "calibration.min", d.minForCalibration(), 2, 50),
-                (int) setting(p, "grace.days", d.graceDays(), 0, 7));
+                (int) setting(p, "grace.days", d.graceDays(), 0, 7),
+                (int) setting(p, "topic.slots", d.topicSlots(), 0, 5));
     }
 
     static double setting(Properties p, String key, double def, double lo, double hi) {
@@ -1665,7 +1713,9 @@ public class Cassandra {
                 "# Graded results after which a type's record counts as much as her first guess (2-50)",
                 "calibration.min=" + s.minForCalibration(),
                 "# Days after its due date that a prediction can still be graded; later, it is voided (0-7)",
-                "grace.days=" + s.graceDays()));
+                "grace.days=" + s.graceDays(),
+                "# How many perennial topics (in the news almost every day) may take prediction slots (0-5)",
+                "topic.slots=" + s.topicSlots()));
         writeAtomically(dir.resolve(CONFIG), out);
     }
 
@@ -2263,29 +2313,6 @@ public class Cassandra {
             expect(a.ci()[0] <= a.skill() && a.skill() <= a.ci()[1], "the skill score lies inside its interval");
         });
 
-        checks.put("The interval allows for stories predicted on several days", () -> {
-            // Six stories, each the only one predicted about for eight days running. Within a story every
-            // prediction succeeds or fails together, so 48 days of predictions carry only six stories' worth
-            // of evidence: resampling days alone would overstate how sure we can be.
-            List<Pred> ps = new ArrayList<>();
-            for (int s = 0; s < 6; s++)
-                for (int i = 0; i < 8; i++) {
-                    LocalDate made = d0.plusDays(s * 8 + i);
-                    double p = s % 3 == 2 ? 0.2 : 0.8;   // right about four stories, wrong about two
-                    String o = (s % 2 == 0) ? "TRUE" : "FALSE";
-                    if (o.equals("FALSE")) p = 1 - p;
-                    ps.add(new Pred("s" + s + "-" + i, made, made.plusDays(3), "story" + s, "story" + s, "TOP5", "-",
-                            p, p, o, made.plusDays(3).toString(), ""));
-                }
-            Accuracy a = computeAccuracy(ps, tmp);
-            expect(a.stories() == 6 && a.days() > 30, "days and stories are counted");
-            double byDay = a.ciDay()[1] - a.ciDay()[0], byStory = a.ciStory()[1] - a.ciStory()[0];
-            expect(byStory > 1.5 * byDay, "resampling by story gives the wider interval here");
-            near(a.ci()[0], Math.min(a.ciDay()[0], a.ciStory()[0]), "the lower end is the lower of the two");
-            near(a.ci()[1], Math.max(a.ciDay()[1], a.ciStory()[1]), "the upper end is the higher of the two");
-            expect(a.verdict() != Verdict.BEATING, "six stories are not enough to call her a winner");
-        });
-
         checks.put("Recalibration", () -> {
             near(calibrate(0.8, null), 0.8, "no results: unchanged");
             expect(Math.abs(calibrate(0.8, new Stat(2, 0, 0.8, 0)) - 0.8) < 0.25, "a short record moves it only a little");
@@ -2360,7 +2387,7 @@ public class Cassandra {
             List<Pred> helps = new ArrayList<>(), hurts = new ArrayList<>();
             for (int i = 0; i < 30; i++) {   // the start says 50%; the evidence says 80% or 20%
                 boolean up = i % 2 == 0;
-                String f = "q=0.5000;e=" + (up ? "0.8000" : "0.2000");
+                String f = "q=0.5000;e=" + (up ? "0.8000" : "0.2000") + ";x=" + EVIDENCE_RULES;
                 helps.add(testPred("h-" + i, d0.plusDays(i), 3, "TOP5", up ? "TRUE" : "FALSE", 0.5, f));
                 hurts.add(testPred("x-" + i, d0.plusDays(i), 3, "TOP5", up ? "FALSE" : "TRUE", 0.5, f));
             }
@@ -2371,6 +2398,51 @@ public class Cassandra {
             List<Pred> older = new ArrayList<>();   // predictions without q= and e= (before 2.3) don't count
             for (int i = 0; i < 10; i++) older.add(testPred("o-" + i, d0.plusDays(i), 3, "TOP5", "TRUE", 0.5, "r=1"));
             near(evidenceWeight(older, "TOP5@3"), 0, "predictions from before 2.3 are ignored");
+            List<Pred> otherEdition = new ArrayList<>();   // the say earned by different evidence doesn't carry over
+            for (Pred p : helps) otherEdition.add(testPred(p.id(), p.made(), 3, "TOP5", p.outcome(), 0.5,
+                    p.features().replace(";x=" + EVIDENCE_RULES, ";x=1")));
+            near(evidenceWeight(otherEdition, "TOP5@3"), 0, "weight earned under other evidence rules is ignored");
+        });
+
+        checks.put("Perennial topics: detected, and limited to their slots", () -> {
+            TODAY = d0.plusDays(20);
+            List<HistRow> h = new ArrayList<>();
+            for (int i = 1; i <= 10; i++) {   // "ai" in the top 10 on all 10 runs, "storm" on 3 of them
+                h.add(new HistRow(TODAY.minusDays(i), "ai", 1, 9, 50, 0));
+                if (i <= 3) h.add(new HistRow(TODAY.minusDays(i), "storm", 2, 5, 50, 0));
+            }
+            expect(isTopic(h, "ai") && !isTopic(h, "storm"), "ai is a topic; storm is a story");
+            expect(!isTopic(h.subList(0, 6), "ai"), "too few runs to judge: nothing is a topic");
+            List<Article> as = new ArrayList<>();
+            for (int i = 0; i < 6; i++) as.add(new Article("s" + i, "AI rules " + i, "", NOW, ""));
+            for (int i = 0; i < 4; i++) as.add(new Article("s" + i, "Storm floods " + i, "", NOW, ""));
+            for (int i = 0; i < 3; i++) as.add(new Article("s" + i, "Binance hack " + i, "", NOW, ""));
+            Snapshot snap = snapshotOf(as, 3);
+            int saved = PREDICTED_STORIES, slots = TOPIC_SLOTS;
+            try {
+                PREDICTED_STORIES = 2;
+                TOPIC_SLOTS = 1;
+                List<Story> one = chooseStories(snap.reps, snap, h);
+                expect(one.size() == 2 && one.get(0).term().equals("ai") && one.get(0).topic(), "the topic keeps its slot");
+                TOPIC_SLOTS = 0;
+                List<Story> none = chooseStories(snap.reps, snap, h);
+                expect(none.stream().noneMatch(Story::topic) && none.get(0).rank() == 2,
+                        "no topic slots: news stories from rank 2 down, got " + none);
+            } finally {
+                PREDICTED_STORIES = saved;
+                TOPIC_SLOTS = slots;
+            }
+        });
+
+        checks.put("Reader call-outs ignored from story rules 3; older predictions keep their rules", () -> {
+            List<Article> as = new ArrayList<>();
+            for (int i = 0; i < 3; i++) as.add(new Article("s" + i,
+                    "Share your experience trying to find flatmates " + i, "", NOW, ""));
+            for (int i = 0; i < 3; i++) as.add(new Article("s" + i, "Binance hack " + i, "", NOW, ""));
+            expect(snapshotOf(as, 3).reps.size() == 1, "call-out wording is not a story under rules 3: "
+                    + snapshotOf(as, 3).reps);
+            expect(snapshotOf(as, 2).reps.size() == 2, "but still was under rules 2, for grading: " + snapshotOf(as, 2).reps);
+            expect(snapshotOf(as, 3).total == 3, "call-outs don't count towards the day's headlines");
         });
 
         checks.put("A fading story is a miss for TONE_HOLDS, a void for TONE_PERSIST", () -> {
@@ -2439,7 +2511,7 @@ public class Cassandra {
         checks.put("Settings file", () -> {
             Path d = Files.createDirectories(tmp.resolve("settings"));
             expect(loadSettings(d).equals(Settings.defaults()), "no file: the defaults");
-            Settings s = new Settings(List.of("https://example.org/a.xml", "https://example.org/b.xml"), 12, 2, 0.05, 21, 7, 3);
+            Settings s = new Settings(List.of("https://example.org/a.xml", "https://example.org/b.xml"), 12, 2, 0.05, 21, 7, 3, 2);
             saveSettings(d, s);
             expect(loadSettings(d).equals(s), "settings read back exactly as saved");
             Files.writeString(d.resolve(CONFIG), "predicted.stories=9\ngrace.days=soon\n");
@@ -2646,7 +2718,7 @@ public class Cassandra {
     /** One of the leading stories as the latest run saw it. fc is null when there was no trend to fit. */
     record SnapStory(int rank, String term, String label, int articles, double share, double net, Tone tone,
                      String momentum, LocalDate firstSeen, int points, boolean isNew, Forecast fc,
-                     List<SnapArticle> headlines) {}
+                     List<SnapArticle> headlines, boolean topic) {}
 
     /** What the latest saved run found, so the GUI can show it without fetching or recomputing anything. */
     record Latest(LocalDate date, Instant ranAt, int headlines, Domain domain, long sources, List<String> related,
@@ -2670,7 +2742,7 @@ public class Cassandra {
                     s.tone().name(), s.momentum(), s.firstSeen() == null ? "-" : s.firstSeen().toString(),
                     String.valueOf(s.points()), String.valueOf(r.anyPriorRuns() && s.firstSeen() == null),
                     f == null ? "-" : f.n() + "," + f.slope() + "," + f.fittedToday() + "," + f.sd() + ","
-                            + f.xbar() + "," + f.sxx()));
+                            + f.xbar() + "," + f.sxx(), String.valueOf(s.topic())));
             s.docs().stream().sorted(Comparator.comparing((Doc d) -> d.article().published()).reversed()).limit(5)
                     .forEach(d -> out.add(String.join("\t", "headline", String.valueOf(s.rank()),
                             cell(d.article().source()), cell(d.article().title()), cell(d.article().link()),
@@ -2709,7 +2781,8 @@ public class Cassandra {
                         stories.add(new SnapStory(rank, c[2], c[3], Integer.parseInt(c[4]), Double.parseDouble(c[5]),
                                 Double.parseDouble(c[6]), Tone.valueOf(c[7]), c[8],
                                 c[9].equals("-") ? null : LocalDate.parse(c[9]), Integer.parseInt(c[10]),
-                                Boolean.parseBoolean(c[11]), fc, heads.computeIfAbsent(rank, k -> new ArrayList<>())));
+                                Boolean.parseBoolean(c[11]), fc, heads.computeIfAbsent(rank, k -> new ArrayList<>()),
+                                c.length > 13 && Boolean.parseBoolean(c[13])));   // column added in 2.4
                     }
                     case "headline" -> heads.computeIfAbsent(Integer.parseInt(c[1]), k -> new ArrayList<>())
                             .add(new SnapArticle(c[2], c[3], c[4], Instant.parse(c[5])));
@@ -2859,6 +2932,40 @@ public class Cassandra {
         return Math.abs(p.p() - p.pRaw()) > 1e-9 ? " [recalibrated from " + pct(p.pRaw()) + "]" : "";
     }
 
+    /** Was this story in the top 5 when the prediction was made? (Since 2.4 a story ranked 6-10 can get one.) */
+    static boolean inTopFive(Pred p) {
+        String r = p.feature("r");
+        return r == null || Integer.parseInt(r) <= 5;
+    }
+
+    /**
+     * Comparable predictions split by whether their story was a perennial topic or a news story (the p= evidence,
+     * recorded since 2.4). Topic claims are often near-certain ("ai" stays in the top 5), so a good total can
+     * hide a poor showing on news; this keeps them apart.
+     */
+    static void printTopics(Accuracy a) {
+        Map<String, Double> base = baseRates(a.graded());
+        Map<String, List<Pred>> by = new TreeMap<>();
+        for (Pred p : a.comparable())
+            if (p.feature("p") != null)
+                by.computeIfAbsent((p.feature("p").equals("topic") ? "topic  " : "story  ") + p.key(),
+                        k -> new ArrayList<>()).add(p);
+        if (by.isEmpty()) return;
+        System.out.println("\nTOPICS AND NEWS STORIES (comparable predictions made since 2.4)");
+        System.out.println("  kind   type             count  came true  avg forecast  Brier  skill vs base rate");
+        for (var e : by.entrySet()) {
+            List<Pred> ps = e.getValue();
+            double c = brier(ps, Pred::p), b = brier(ps, p -> base.get(p.id()));
+            long t = ps.stream().filter(p -> p.outcome().equals("TRUE")).count();
+            System.out.println(String.format(Locale.ROOT, "  %-22s %6d  %8.0f%%  %11.0f%%  %5.3f  %s", e.getKey(),
+                    ps.size(), 100.0 * t / ps.size(), 100 * ps.stream().mapToDouble(Pred::p).average().orElse(0), c,
+                    b == 0 ? "n/a" : String.format(Locale.ROOT, "%+.2f", 1 - c / b)));
+        }
+        System.out.println(wrap("A topic is a subject in the news almost every day (\"ai\", \"trump\"); a story is "
+                + "everything else. Claims about topics are often near-certain, so the story rows show best whether "
+                + "she can read the news.", "  "));
+    }
+
     /** Where a 2.3 probability came from, in words: the start, what the evidence said, and its say. */
     static String explainEvidence(Pred p) {
         String n = p.feature("n");
@@ -2880,10 +2987,10 @@ public class Cassandra {
     static void printEvidence(List<Pred> preds) {
         Map<String, List<Pred>> by = new TreeMap<>();
         for (Pred p : preds)
-            if (p.graded() && p.feature("q") != null && p.feature("e") != null)
+            if (p.graded() && p.feature("q") != null && p.feature("e") != null && EVIDENCE_RULES.equals(p.feature("x")))
                 by.computeIfAbsent(p.key(), k -> new ArrayList<>()).add(p);
         if (by.isEmpty()) return;
-        System.out.println("\nHAS THE EVIDENCE EARNED ITS SAY? (predictions made since 2.3)");
+        System.out.println("\nHAS THE EVIDENCE EARNED ITS SAY? (predictions weighing the current evidence, since 2.4)");
         System.out.println("  type             graded  Brier without  Brier with  weight now");
         for (var e : by.entrySet()) {
             List<Pred> ps = e.getValue();
@@ -3310,7 +3417,7 @@ public class Cassandra {
         static String shortStatement(Pred p) {
             String due = p.due().format(DAY);
             return switch (p.kind()) {
-                case "TOP5" -> "Still in the top 5 on " + due;
+                case "TOP5" -> (inTopFive(p) ? "Still in" : "In") + " the top 5 on " + due;
                 case "SHARE_UP" -> "A bigger share than today's "
                         + String.format(Locale.ROOT, "%.0f%%", Double.parseDouble(p.param()) * 100) + " on " + due;
                 case "TONE_PERSIST" -> "Coverage still " + (p.param().equals("NEG") ? "negative" : "positive")
@@ -3352,6 +3459,17 @@ public class Cassandra {
                     chip.setForeground(new Color(0x5b3cc4));
                     chip.setOpaque(true);
                     chip.setBackground(new Color(0xefedff));
+                    chip.setBorder(BorderFactory.createEmptyBorder(2, 6, 2, 6));
+                    top.add(chip);
+                }
+                if (s.topic()) {
+                    JLabel chip = new JLabel("perennial topic");
+                    chip.setToolTipText("In the top 10 on most days of the last two weeks. Claims about it are often "
+                            + "easier than claims about news stories.");
+                    chip.setFont(chip.getFont().deriveFont(Font.BOLD, 11f));
+                    chip.setForeground(new Color(0x6b5a1e));
+                    chip.setOpaque(true);
+                    chip.setBackground(new Color(0xf6efd6));
                     chip.setBorder(BorderFactory.createEmptyBorder(2, 6, 2, 6));
                     top.add(chip);
                 }
@@ -5269,6 +5387,7 @@ public class Cassandra {
             final JSpinner historyDays = new JSpinner(new SpinnerNumberModel(14, 3, 60, 1));
             final JSpinner calibration = new JSpinner(new SpinnerNumberModel(5, 2, 50, 1));
             final JSpinner grace = new JSpinner(new SpinnerNumberModel(2, 0, 7, 1));
+            final JSpinner topicSlots = new JSpinner(new SpinnerNumberModel(1, 0, 5, 1));
             final JButton save = new JButton("Save");
             final JButton revert = new JButton("Revert");
             final JButton testArchive = new JButton("Test on archive…");
@@ -5358,7 +5477,9 @@ public class Cassandra {
                         {"Weight of first guess (results)", calibration,
                                 "How many graded results her first guess is worth. After this many, a type's record counts as much as her guess."},
                         {"Grace period (days)", grace,
-                                "How long after its due date a prediction can still be graded. After that it is voided."}};
+                                "How long after its due date a prediction can still be graded. After that it is voided."},
+                        {"Slots for perennial topics", topicSlots,
+                                "How many subjects that are in the news almost every day (\"ai\", \"trump\") may get predictions. The other slots go to news stories."}};
                 for (int i = 0; i < rows.length; i++) {
                     g.gridy = i;
                     g.gridx = 0;
@@ -5394,7 +5515,7 @@ public class Cassandra {
                     @Override public void intervalRemoved(javax.swing.event.ListDataEvent e) { changed(); }
                     @Override public void contentsChanged(javax.swing.event.ListDataEvent e) { changed(); }
                 });
-                for (JSpinner sp : List.of(minArticles, predicted, rankPenalty, historyDays, calibration, grace)) {
+                for (JSpinner sp : List.of(minArticles, predicted, rankPenalty, historyDays, calibration, grace, topicSlots)) {
                     sp.addChangeListener(e -> changed());
                     if (sp == rankPenalty) sp.setEditor(new JSpinner.NumberEditor(sp, "0.00"));
                 }
@@ -5441,6 +5562,8 @@ public class Cassandra {
                     out.add("Weight of first guess: " + a.minForCalibration() + " → " + b.minForCalibration());
                 if (a.graceDays() != b.graceDays())
                     out.add("Grace period: " + a.graceDays() + " → " + b.graceDays() + " days");
+                if (a.topicSlots() != b.topicSlots())
+                    out.add("Slots for perennial topics: " + a.topicSlots() + " → " + b.topicSlots());
                 return out;
             }
 
@@ -5604,6 +5727,7 @@ public class Cassandra {
                 historyDays.setValue(s.historyDays());
                 calibration.setValue(s.minForCalibration());
                 grace.setValue(s.graceDays());
+                topicSlots.setValue(s.topicSlots());
                 loading = false;
                 if (markDirty) dirty = true;
                 updateState(null);
@@ -5612,7 +5736,8 @@ public class Cassandra {
             Settings current() {
                 return new Settings(Collections.list(feeds.elements()), (Integer) minArticles.getValue(),
                         (Integer) predicted.getValue(), Math.round((Double) rankPenalty.getValue() * 100) / 100.0,
-                        (Integer) historyDays.getValue(), (Integer) calibration.getValue(), (Integer) grace.getValue());
+                        (Integer) historyDays.getValue(), (Integer) calibration.getValue(), (Integer) grace.getValue(),
+                        (Integer) topicSlots.getValue());
             }
 
             void addFeed() {

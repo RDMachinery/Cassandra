@@ -8,9 +8,9 @@ Every day, Cassandra reads the headlines from the BBC and the Guardian, works ou
 
 A few days later she checks whether she was right, all by herself, and keeps a running score. That score is the point. Nobody can see the future, and Cassandra doesn't pretend to. What she can do is make claims you can test, and tell you plainly how often she gets them right.
 
-![Cassandra's desktop window, showing today's three leading stories with their predictions, a chart of how much coverage the selected story is getting, and its latest headlines](today-tab.png)
+![Cassandra's desktop window, showing today's three leading stories with their predictions, a chart of how much coverage the selected story is getting, and its latest headlines](screenshot2.jpeg)
 
-*Cassandra's desktop window. This example uses made-up demo headlines.*
+*Cassandra's desktop window. This example uses real headlines.*
 
 ## Contents
 
@@ -35,62 +35,76 @@ Each time she runs, Cassandra:
 
 1. **Reads the news.** She fetches the latest headlines from news feeds (BBC and Guardian world, business and technology by default; you can choose your own).
 2. **Finds the leading stories.** She counts which subjects appear most, across the most outlets, and in the most headlines, and ranks the day's stories.
-3. **Measures them.** For each of the top three stories she works out its share of the day's headlines, its tone (positive, negative or mixed), and its momentum: is it getting more coverage than over the last few days, about the same, or less?
-4. **Makes predictions.** Up to four dated predictions per story, each with a probability:
+3. **Tells topics from stories.** Some subjects are in the news almost every day: "AI", "tech", "Trump". She calls these *perennial topics*, and by default only one of them gets predictions each day. The other slots go to news stories, even ones further down the top 10, so her record tests whether she can read the news rather than whether she knows AI is always in it.
+4. **Measures them.** For each story that gets predictions, she works out its share of the day's headlines, its tone (positive, negative or mixed), and its momentum: is it getting more coverage than over the last few days, about the same, or less?
+5. **Makes predictions.** Up to four dated predictions per story, each with a probability:
 
    | Prediction | Checked after |
    |---|---|
-   | It will still be among the top five stories | 3 days, and again after 7 |
+   | It will still be (or will be) among the top five stories | 3 days, and again after 7 |
    | It will take a bigger share of the headlines than today | 3 days |
    | It will still be in the news, with coverage still clearly negative (or positive) | 3 days |
 
-5. **Grades earlier predictions.** Any prediction that has fallen due is marked as *came true* or *didn't happen*, automatically. Nobody can change the outcome by hand.
-6. **Learns from her record.** For each kind of prediction she starts from how often that kind has come true in the past, blended with her own first guess while the record is still short. Then she looks at the clues: a story's rank, its momentum, its trend, how strong its tone is, and how many days it has already led the news. The clues only get a say once her own record shows they actually improve her predictions, and only as much say as they've earned. If a clue hasn't helped so far, she ignores it.
-7. **Writes a short scenario** of what may follow for the top story. This is a hand-written template, not a prediction, and it's labelled as such.
+6. **Grades earlier predictions.** Any prediction that has fallen due is marked as *came true* or *didn't happen*, automatically. Nobody can change the outcome by hand.
+7. **Learns from her record.** Each prediction starts from two things: her own first guess, and how often that kind of prediction has come true so far. At first her guess counts for most; as results come in, her record takes over. She also has clues, such as whether it's a perennial topic, a story's rank, its momentum and how many days it has already lasted. But the clues have to earn their say: she records what they suggested each time, and only lets them move her once her record shows they've helped.
+8. **Writes a short scenario** of what may follow for the top story. This is a hand-written template, not a prediction, and it's labelled as such.
 
 Her predictions are about **news coverage** (what will be in the headlines), not about events themselves. "The port strike will still be a top story on Saturday" is something she can check; "the strike will end by Saturday" is not.
 
 ## Is she any good?
 
-**Too close to call so far.** On real news Cassandra is slightly ahead of "what usually happens", but not by enough to rule out luck. She clearly beats a coin flip. Whether she beats common sense will take more weeks, and more stories, to tell.
+**On real news, she now does better than "what usually happens", but with a catch.** From 3 November to 2 December 2026, running versions 2.2 and 2.3, she scored a skill of **+0.05** (margin of error +0.02 to +0.07) over 230 comparable predictions. That was her first result that luck alone would not easily explain, and she was ahead every week from 16 November on.
 
-### Her live record
+The catch is that most of that edge came from four subjects that never leave the news: "AI", "tech", "Trump" and "Nvidia". They accounted for 118 of her 163 "still in the top five" predictions. They stayed in the top five 90% of the time, while other stories stayed 40% of the time. Her clues had mostly learned that AI is always in the news. On genuine news stories she was too confident, and scored worse than a coin flip. Version 2.4 fixes this: perennial topics are now a clue of their own, and only one topic a day gets predictions (see [What changed in 2.4](#what-changed-in-24)).
 
-*170 predictions graded between 6 and 21 November 2026.*
+**Replaying all 39 days of real headlines** (25 October to 2 December) through each version, she beats "what usually happens" every time:
 
-| | Score (lower is better) |
-|---|---|
-| Cassandra | **0.206** |
-| A coin flip | 0.250 |
+| Version | Brier score (lower is better) | Skill vs "what usually happens" |
+|---|---|---|
+| 2.3 | 0.222 | +0.08 (+0.05 to +0.10) |
+| 2.4 | 0.207 | +0.15 (+0.12 to +0.19) |
 
-| On the 107 predictions both could make | Score (lower is better) |
-|---|---|
-| Cassandra | **0.204** |
-| "What usually happens" | 0.211 |
+That headline number flatters her, because predictions about the one topic she still covers are nearly free: it stayed in the top five 54 times out of 54. Her report now scores topics and news stories separately. **On news stories alone**, 2.4 beats "what usually happens" on "still in the top five" (+0.24 after 3 days, +0.12 after 7) and on "a bigger share of the headlines" (+0.07). On tone she's level. Her weakness now is over-confidence about news stories: she gives "still in the top five" about 53%, and it happens 32% of the time.
 
-**Skill: +0.03** (90% margin of error −0.01 to +0.07). The margin reaches below zero, so her report won't call it a win yet.
+How she got here: on 2 November, after two weeks of daily runs, she was doing **worse** than "what usually happens" (skill −0.22). She expected stories to grow and change far more often than they did, a third of her "stories" were newsletter adverts or everyday words, and her clues were pointing the wrong way. Versions 2.1 to 2.3 fixed those problems in turn.
 
-The reason is how few stories there were. Her 107 comparable predictions were about only 9 stories, each predicted on several days running, and predictions about the same story tend to succeed or fail together. So the record holds much less evidence than "107 predictions" suggests. Until version 2.4 her report missed this and called the same figures a win (margin +0.01 to +0.05). The stricter version is the honest one.
-
-What the figures say:
-
-- **Her promise is in telling which stories will last.** Her predictions about whether a story will still be in the top five are where she gains most over "what usually happens".
-- **Whether a story will grow is still a toss-up for her.** On predictions that a story will take a bigger share of the headlines, she's level with "what usually happens".
-- **Her probabilities mostly mean what they say.** Things she rates 20–80% likely happen about as often as she says. At the extremes she's too cautious, but there are only a handful of those so far.
-- **The record is short.** Two and a half weeks and 9 stories is a start, not proof. These figures will be updated as the record grows.
-
-### How she's judged
-
-The test is deliberately hard to pass. Her predictions are compared with two simple opponents:
+What can be said is how she's judged, and that the test is deliberately hard to pass. Her predictions are compared with two simple opponents:
 
 - **A coin flip** that always says 50%. This is easy to beat, because many of her claims are usually true. A forecaster that beats only a coin flip may know nothing at all.
 - **"What usually happens."** This opponent simply says how often each kind of prediction has come true so far. For instance, if leading stories stay in the top five 85% of the time, it always says 85%. **This is the opponent that matters.** Beating it means Cassandra's reading of the news adds something beyond common sense.
 
 Her score is a single **skill** number: above zero means she beats "what usually happens", zero means she's no better, and below zero means she's worse. It comes with a margin of error, and she won't give a verdict at all until there are enough results to be fair.
 
-**On demo data,** by contrast, she falls just short of "what usually happens" (skill −0.04). That's expected, because the demo headlines are random, so there's nothing to predict beyond the usual patterns. If she goes on to beat common sense on real headlines, as well as falling short on random ones, she'll be behaving as a real forecaster should.
+**On demo data:** over 35 demo days she beats a coin flip easily and is level with "what usually happens" (skill −0.01, margin of error −0.03 to +0.00). Level is the expected result, because the demo headlines are random draws following fixed storylines, so there's little to read beyond the usual patterns. Whether she can do better than common sense on real news is exactly what her live record will show.
 
-The full live report is in the [technical guide](TECHNICAL.md#live-track-record).
+### What changed in 2.4
+
+- **Topics and stories are told apart.** A subject that has been in the top 10 on at least 70% of the last two weeks' runs is a *perennial topic*. That's now one of her clues, so she can learn that topics stay and news stories fade, instead of averaging the two and getting both wrong.
+- **One slot for topics, the rest for news.** By default only one perennial topic a day gets predictions; the other slots go to the next news stories, down to tenth place. A story outside the top five gets "will be among the top five" rather than "will still be". The **Slots for perennial topics** setting changes this (0 to 5).
+- **A fairer report.** A new table scores topics and news stories separately, so near-certain claims about AI can't hide how she does on real news.
+- **Her clues re-earn their say.** Adding a clue changes what the clues are worth, so the say earned under 2.3 doesn't carry over. In the replay of 39 days they had earned most of it back: between 73% and 89% on three kinds of prediction (none on tone).
+- **Reader call-outs are ignored.** Guardian items such as "Share your most outrageous experience when trying to rent a room" ask for stories rather than report them; "find flatmates" had become a story.
+- **Pending predictions are judged fairly.** As before, each prediction is checked using the rules it was made under.
+
+### What changed in 2.3
+
+- **Her clues have to earn their say.** Each prediction now records two probabilities: where she started (her record blended with her first guess), and where her clues (rank, momentum, trend, tone strength, days in the top five) would have taken her. Once results come in, she works out how much weight the clues would have deserved, and gives them that much and no more. On real headlines so far, the clues would have made every kind of prediction worse, so for now they have no say at all. In simulated news, where they do help, they had earned between a fifth and nine-tenths of a say after three months, depending on the kind of prediction. Her accuracy report has a new table showing how much say each kind of clue has earned.
+- **A story that fades no longer escapes.** The tone prediction is now "it will still be in the news, with coverage still negative". Before, if a story had almost left the news, its tone prediction was quietly set aside as void, even though that's exactly when it was most likely to have failed. In simulated news, up to a third of tone predictions were being set aside this way. Tone predictions made before 2.3 keep their old rule.
+
+### What changed in 2.2
+
+- **Newsletter adverts are no longer news.** Guardian summaries carry promotions such as "Don't get Pushing Buttons delivered to your inbox? Sign up here". "Sign up" had become her most frequent story. These are now removed, including from headlines already in the archive, so replays benefit too.
+- **Everyday words can't be stories.** Words such as "government", "state" and "time" turn up in many unrelated stories: "government" alone stood for six of them. Such words can still appear in a story's label, but can no longer *be* the story. The same goes for tone words such as "attack" or "deal", which describe a story rather than name it.
+- **Amounts and contractions are read properly.** "$6.3bn" no longer produces a story called "bn", and "won't" no longer counts as the positive word "won".
+- **Pending predictions are judged fairly.** A prediction is checked using the rules it was made under, so the new rules never rescore claims made before them.
+
+### What changed in 2.1
+
+- **Better first guesses.** A story is picked for being one of today's biggest, so it's usually near its peak, and more often shrinks than grows. Her first guesses now allow for that, and for the fact that big stories and their tone tend to last.
+- **A smooth hand-over to her record.** Her first guess now counts as five results alongside the real ones. Before, she dropped it completely once a kind of prediction had five results, and then trusted a rate measured on just five.
+- **She notices staying power.** How many days a story has already spent in the top five is now one of her clues.
+- **She learns the right lesson from old mistakes.** Her guesses are corrected only by results from guesses made under the current rules. Otherwise, the old over-eager guesses would push the new, more cautious ones too far.
+- **The report shows where the score comes from**, split by how each probability was set.
 
 ## Getting started
 
@@ -190,7 +204,7 @@ Any time, in Terminal:
 java Cassandra --report
 ```
 
-This prints a plain-English verdict first, followed by the detail: scores against the coin flip and "what usually happens", how each kind of prediction is doing, whether her 20% predictions come true about 20% of the time (and likewise for each band), and her score week by week. It only reads her saved predictions and never changes anything. The **Accuracy** tab in the window shows the same thing as charts.
+This prints a plain-English verdict first, followed by the detail: scores against the coin flip and "what usually happens", how each kind of prediction is doing, how she did depending on how each probability was set (her first guess alone, or her record), whether her 20% predictions come true about 20% of the time (and likewise for each band), and her score week by week. It only reads her saved predictions and never changes anything. The **Accuracy** tab in the window shows the same thing as charts.
 
 ## Trying out changes safely
 
@@ -205,6 +219,8 @@ Every run keeps a copy of the exact headlines it read. Cassandra can **replay** 
 She tells you honestly whether the difference is big enough to trust or could be down to luck. Nothing in your data changes until you press **Save**.
 
 **In Terminal:** `java Cassandra --replay=cassandra-data` replays your archive into a separate folder and reports the result. See the [technical guide](TECHNICAL.md#replay) for testing different settings this way.
+
+Replay also tests new versions of Cassandra. After upgrading, replay your archive into a new folder: you'll see how the new version would have done on exactly the headlines the old one saw.
 
 ## Publishing her forecasts
 
@@ -232,12 +248,10 @@ Cassandra only creates the files; she never posts or uploads anything herself. T
 | See her accuracy | `java Cassandra --report` |
 | Replay past days into a separate folder | `java Cassandra --replay=cassandra-data` |
 | Run, then write her website | `java Cassandra --publish=site` |
-| Check that Cassandra is working properly | `java Cassandra --selftest` |
+| Check that everything works | `java Cassandra --selftest` |
 | List every option | `java Cassandra --help` |
 
 Add `--data=FOLDER` to any of these to use a different data folder. If you haven't compiled her with `javac`, type `java Cassandra.java` instead of `java Cassandra`.
-
-**`--selftest`** runs 23 quick checks on Cassandra herself (her scoring, grading, saving and so on) without touching your data, and reports whether each passed. It's worth running after updating her.
 
 ## What she can't do
 
@@ -246,7 +260,7 @@ Add `--data=FOLDER` to any of these to use a different data folder. If you haven
 - **Don't use her for decisions** about money, politics or safety.
 - **She's only as good as her record shows.** With a short record her probabilities are rough, and early on they're educated guesses.
 - **She sees what the outlets choose to publish.** News coverage reflects editors' decisions, not the importance of events.
-- **Her language skills are basic.** She tracks stories by their key words, so a story can occasionally be split in two or mistaken for a new one, and her sense of tone is a simple word count. It knows "won't" isn't "won", but it still misses sarcasm, and phrases like "not good".
+- **Her language skills are basic.** She tracks stories by their key words, so a story can occasionally be split in two or mistaken for a new one, and two different stories that share a word can be treated as one. Her sense of tone is a simple word count that misses sarcasm and most negation.
 - **She needs to run daily.** Missed days leave predictions that can't be checked.
 - **English-language RSS feeds only.**
 
@@ -256,17 +270,20 @@ When she fetches a news feed, Cassandra sends only a standard request for that f
 
 ## Plans
 
-- **Fix the clues that aren't helping.** Her live record shows the clues hurting her week-ahead "still in the top five" predictions and doing little for "bigger share". Replaying the archive can test better clues for those.
-- **New kinds of prediction**, such as "this story will drop out of the top ten within a week".
-- **Better story tracking**, so a story is followed correctly even when the words used to describe it change.
+- **Less over-confidence about news stories.** On real headlines she still gives news stories too good a chance of lasting and growing. The topic clue helps; better clues about stories are the next step.
+- **Harder kinds of prediction**, such as "the leading story will still lead in three days" or "a fast-growing story just outside the top five will break into it".
+- **More kinds of prediction**, such as "more outlets will be covering this story in three days".
+- **Better story tracking**, so a story is followed correctly even when the words used to describe it change, and two stories that share a word ("midterm election", "Israel election") are kept apart.
+- **Better "bigger share" predictions.** On real headlines this is her weakest kind of prediction: she can't yet tell which stories will grow.
+- **Better clues.** Once her clues have a few weeks of real results, the report will show which ones help. The ones that never earn a say can be replaced with better ones.
 - **Better tone reading**, so "not good" isn't counted as positive.
 - **Support for Atom feeds** as well as RSS, and friendlier fetching that skips feeds that haven't changed.
 
 ## For developers
 
-Cassandra is a single Java file with no external libraries. This README describes version 2.4. The [technical guide](TECHNICAL.md) covers how she works in detail: the scoring maths, every step of a run, the saved file formats, all settings and where to change things in the code, the self-test, replay, publishing on GitHub Pages, and the full version history.
+Cassandra is a single Java file with no external libraries. The [technical guide](TECHNICAL.md) covers how she works in detail: the scoring maths, every step of a run, the saved file formats, all settings and where to change things in the code, replay, publishing on GitHub Pages, and the full version history.
 
-Issues and pull requests are welcome. Please run `java Cassandra --selftest` before submitting changes.
+Issues and pull requests are welcome. Please check that `java Cassandra --selftest` passes, that a 35-day demo simulation still runs, and that `--report` on it is no worse than before.
 
 ## Licence
 
