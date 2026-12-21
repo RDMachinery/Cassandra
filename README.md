@@ -53,9 +53,37 @@ Her predictions are about **news coverage** (what will be in the headlines), not
 
 ## Is she any good?
 
-**On real news, she now does better than "what usually happens", but with a catch.** From 3 November to 2 December 2026, running versions 2.2 and 2.3, she scored a skill of **+0.05** (margin of error +0.02 to +0.07) over 230 comparable predictions. That was her first result that luck alone would not easily explain, and she was ahead every week from 16 November on.
+**Overall she's ahead of "what usually happens". On news stories alone, it's still too close to call.**
 
-The catch is that most of that edge came from four subjects that never leave the news: "AI", "tech", "Trump" and "Nvidia". They accounted for 118 of her 163 "still in the top five" predictions. They stayed in the top five 90% of the time, while other stories stayed 40% of the time. Her clues had mostly learned that AI is always in the news. On genuine news stories she was too confident, and scored worse than a coin flip. Version 2.4 fixes this: perennial topics are now a clue of their own, and only one topic a day gets predictions (see [What changed in 2.4](#what-changed-in-24)).
+### Her live record under 2.4
+
+*202 predictions graded between 5 and 21 December 2026, all made by version 2.4.*
+
+| | Score (lower is better) |
+|---|---|
+| Cassandra | **0.211** |
+| A coin flip | 0.250 |
+
+| On the 138 predictions both could make | Cassandra | "What usually happens" | Skill |
+|---|---|---|---|
+| All of them | **0.214** | 0.226 | **+0.05** (margin of error +0.03 to +0.08) |
+| The 104 about news stories | 0.218 | 0.221 | about +0.01 |
+| The 34 about perennial topics | 0.202 | 0.243 | about +0.17 |
+
+Her report calls the overall result a win, and it's her second month in a row ahead of "what usually happens". But most of the edge, about five-sixths of it, comes from the one perennial topic a day that still gets predictions. Topics stayed in the top five every time they were predicted to (15 out of 15), while she gave them about 65%. On the 104 predictions about genuine news stories she's only a whisker ahead, and every kind of story prediction is within 0.02 of level.
+
+What the figures say:
+
+- **Her over-confidence about news stories is gone.** Replaying the archive under 2.4, she gave news stories 53% to stay in the top five, and 32% did. Live under 2.4 she gave them 58%, and 60% did. For "bigger share" she gave 31%, and 29% came true. Week-ahead she now errs the other way, giving 41% when 54% stayed (on 13 predictions). Her probabilities mostly mean what they say. They just don't yet tell the lasting stories from the fading ones much better than common sense does.
+- **The replay was more flattering than real life.** Replaying the archive, 2.4 beat "what usually happens" on news stories by +0.24 ("still in the top five" after 3 days). Live, the same figure is +0.02. Some of the replay's edge probably came from being tuned on the same headlines it was tested on.
+- **Her learning still hasn't beaten her own first guesses.** Her first guesses alone scored 0.207 and the probabilities she issued scored 0.211. This record started afresh when 2.4 arrived, and the replay showed her learning only pulls ahead once the record is a few weeks long. So the next month will show whether it does.
+- **The margin of error is a little optimistic.** Version 2.4 allows for predictions made on the same day succeeding or failing together, but not for the same story being predicted on several days running. Version 2.5 allows for both. When it was tried on part of her November record, it turned a win into "too close to call". These December figures will be re-scored under 2.5.
+
+### Her earlier record
+
+From 3 November to 2 December 2026, running versions 2.2 and 2.3, she scored a skill of **+0.05** (margin of error +0.02 to +0.07) over 230 comparable predictions. That was her first result that luck alone would not easily explain, and she was ahead every week from 16 November on.
+
+The catch was that most of that edge came from four subjects that never leave the news: "AI", "tech", "Trump" and "Nvidia". They accounted for 118 of her 163 "still in the top five" predictions. They stayed in the top five 90% of the time, while other stories stayed 40% of the time. Her clues had mostly learned that AI is always in the news. On genuine news stories she was too confident, and scored worse than a coin flip. Version 2.4 fixes this: perennial topics are now a clue of their own, and only one topic a day gets predictions (see [What changed in 2.4](#what-changed-in-24)).
 
 **Replaying all 39 days of real headlines** (25 October to 2 December) through each version, she beats "what usually happens" every time:
 
@@ -64,11 +92,13 @@ The catch is that most of that edge came from four subjects that never leave the
 | 2.3 | 0.222 | +0.08 (+0.05 to +0.10) |
 | 2.4 | 0.207 | +0.15 (+0.12 to +0.19) |
 
-That headline number flatters her, because predictions about the one topic she still covers are nearly free: it stayed in the top five 54 times out of 54. Her report now scores topics and news stories separately. **On news stories alone**, 2.4 beats "what usually happens" on "still in the top five" (+0.24 after 3 days, +0.12 after 7) and on "a bigger share of the headlines" (+0.07). On tone she's level. Her weakness now is over-confidence about news stories: she gives "still in the top five" about 53%, and it happens 32% of the time.
+That headline number flatters her, because predictions about the one topic she still covers are nearly free: it stayed in the top five 54 times out of 54. Her report now scores topics and news stories separately. **On news stories alone**, 2.4 beats "what usually happens" on "still in the top five" (+0.24 after 3 days, +0.12 after 7) and on "a bigger share of the headlines" (+0.07). On tone she's level. In that replay she was over-confident about news stories, giving "still in the top five" about 53% when it happened 32% of the time. Her live record since then doesn't show that over-confidence, but it doesn't show the replay's edge on news stories either (see [Her live record under 2.4](#her-live-record-under-24)).
 
 How she got here: on 2 November, after two weeks of daily runs, she was doing **worse** than "what usually happens" (skill −0.22). She expected stories to grow and change far more often than they did, a third of her "stories" were newsletter adverts or everyday words, and her clues were pointing the wrong way. Versions 2.1 to 2.3 fixed those problems in turn.
 
-What can be said is how she's judged, and that the test is deliberately hard to pass. Her predictions are compared with two simple opponents:
+### How she's judged
+
+The test is deliberately hard to pass. Her predictions are compared with two simple opponents:
 
 - **A coin flip** that always says 50%. This is easy to beat, because many of her claims are usually true. A forecaster that beats only a coin flip may know nothing at all.
 - **"What usually happens."** This opponent simply says how often each kind of prediction has come true so far. For instance, if leading stories stay in the top five 85% of the time, it always says 85%. **This is the opponent that matters.** Beating it means Cassandra's reading of the news adds something beyond common sense.
@@ -270,7 +300,8 @@ When she fetches a news feed, Cassandra sends only a standard request for that f
 
 ## Plans
 
-- **Less over-confidence about news stories.** On real headlines she still gives news stories too good a chance of lasting and growing. The topic clue helps; better clues about stories are the next step.
+- **A real edge on news stories.** Her probabilities about news stories are now honest, but only a little better than common sense. Better clues about which stories will last are the next step.
+- **Learning that beats her first guesses.** So far, what she learns from her record hasn't improved on her hand-set first guesses.
 - **Harder kinds of prediction**, such as "the leading story will still lead in three days" or "a fast-growing story just outside the top five will break into it".
 - **More kinds of prediction**, such as "more outlets will be covering this story in three days".
 - **Better story tracking**, so a story is followed correctly even when the words used to describe it change, and two stories that share a word ("midterm election", "Israel election") are kept apart.

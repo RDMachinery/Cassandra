@@ -4,7 +4,7 @@ The detail behind the [README](../README.md): how Cassandra is scored, how a run
 
 ## Contents
 
-1. [How she is scored](#how-she-is-scored)
+1. [How she is scored](#how-she-is-scored) (including her [live track record](#live-track-record))
 2. [How a run works](#how-a-run-works)
 3. [Command-line reference](#command-line-reference)
 4. [Saved state](#saved-state)
@@ -34,13 +34,105 @@ The headline number is the **skill score**, `1 − Brier(Cassandra) / Brier(base
 To stop the report flattering her:
 
 - **No verdict until there is evidence.** The base-rate forecaster needs 5 earlier results of a type before it makes a forecast, and the report gives no verdict until 30 predictions can be compared.
-- **An honest margin of error.** The 90% interval on the skill score is bootstrapped by resampling *whole days*, because predictions made on the same day are about the same stories and tend to succeed or fail together.
+- **An honest margin of error.** The 90% interval on the skill score is bootstrapped twice: once resampling *whole days* (predictions made on the same day are about the same day's news), and once resampling *whole stories* (the same story is predicted about on several days running). Both kinds of prediction tend to succeed or fail together. The verdict uses the wider range, the lower of the two lower ends and the higher of the two upper ends, and the report shows both. With fewer than 10 stories it adds that even the wider range is rough (from 2.5; before that, days only).
 - **Three possible verdicts:** she beats the base rate (the whole interval is above 0), she is worse (the whole interval is below 0), or she cannot yet be told apart from it.
 - **Where she goes wrong.** A reliability table shows, for each band of forecasts (0–20%, 20–40% …), how often those claims actually came true. A gap of more than 10 points is flagged; bands with fewer than 5 results are marked "too few to judge".
 - **Which method the score reflects.** A record holds predictions made under every version she has run. The report splits the comparable predictions by how each probability was set (her hand-set first guess alone, the 2.0 base-rate method, the 2.1 blend, 2.3's evidence weighed by its record, or 2.4's evidence including perennial topics), so an old method can't hide how she is doing now, or the other way round.
 - **Topics kept apart from news.** Claims about perennial topics ("ai stays in the top 5") are often near-certain and can make the total look better than her reading of the news deserves. The report scores topics and news stories separately (from 2.4).
 - **Whether the evidence helps.** For each type, the Brier score of where she started (`q=`) against where the evidence would have taken her (`e=`), and the say the evidence has earned as of today, counting only predictions that weighed the current evidence (`x=`).
 
+
+### Live track record
+
+The live record restarted when 2.4 arrived at the start of December, so every prediction below was made by 2.4. Full `--report` output on 21 December 2026: 202 predictions graded between 5 and 21 December.
+
+```
+Data: cassandra-data. 246 predictions logged: 202 graded, 44 pending, 0 void (could not be
+graded, excluded from all scores).
+Graded predictions were resolved between 2026-12-05 and 2026-12-21.
+
+THE SHORT ANSWER
+  Cassandra is beating the base-rate forecaster, by more than luck alone would easily
+  explain: her probabilities carry information beyond "what usually happens".
+  Skill score +0.05 over 138 comparable predictions (90% interval +0.03 to +0.08). 0 means
+  no better than the base rate, 1 would be perfect, below 0 is worse.
+
+BRIER SCORES (lower is better; 0 is perfect)
+  All 202 graded predictions:
+    Cassandra (issued probabilities)    0.211
+    Cassandra before recalibration      0.207
+    Coin flip (always 50%)              0.250
+  The 138 predictions the base-rate forecaster could also make:
+    Cassandra                           0.214
+    Base-rate forecaster                0.226
+  Recalibration changed 151 of the 202 graded predictions and worsened her score (0.207 ->
+  0.211).
+
+BY PREDICTION TYPE
+  type             graded  came true  avg forecast   Brier   skill vs base rate
+  SHARE_UP@3           58        36%           31%   0.255   -0.01 (on 45)
+  TONE_HOLDS@3         41        83%           76%   0.144   +0.01 (on 30)
+  TOP5@3               58        69%           61%   0.201   +0.10 (on 45)
+  TOP5@7               45        56%           52%   0.227   +0.13 (on 18)
+  A type that comes true almost every time is easy to score well on; the skill column
+  shows whether Cassandra does better than simply knowing that.
+
+BY HOW THE PROBABILITY WAS SET (comparable predictions only)
+  method                                          count  Cassandra  base rate  skill
+  Evidence incl. perennial topics (2.4)             138      0.214      0.226  +0.05
+  Predictions made under older rules stay in the record. If one method is dragging the
+  total down, the newer rows show how she is doing now.
+
+TOPICS AND NEWS STORIES (comparable predictions made since 2.4)
+  kind   type             count  came true  avg forecast  Brier  skill vs base rate
+  story  SHARE_UP@3          35        29%           31%  0.223  -0.00
+  story  TONE_HOLDS@3        21        81%           79%  0.150  +0.01
+  story  TOP5@3              35        60%           58%  0.242  +0.02
+  story  TOP5@7              13        54%           41%  0.251  +0.02
+  topic  SHARE_UP@3          10        70%           28%  0.382  -0.01
+  topic  TONE_HOLDS@3         9        89%           81%  0.110  -0.01
+  topic  TOP5@3              10       100%           72%  0.082  +0.51
+  topic  TOP5@7               5       100%           50%  0.246  +0.33
+  A topic is a subject in the news almost every day ("ai", "trump"); a story is everything
+  else. Claims about topics are often near-certain, so the story rows show best whether
+  she can read the news.
+
+HAS THE EVIDENCE EARNED ITS SAY? (predictions weighing the current evidence, since 2.4)
+  type             graded  Brier without  Brier with  weight now
+  SHARE_UP@3           48          0.256       0.255         40%
+  TONE_HOLDS@3         34          0.141       0.143         19%
+  TOP5@3               48          0.211       0.194         55%
+  TOP5@7               21          0.248       0.287          0%
+  "Without" is the base rate blended with her first guess; "with" is where the evidence
+  (rank, momentum, trend, tone strength, days in the top 5) would have taken her. The
+  evidence only gets a say where it has scored better, and its weight grows with the
+  results.
+
+RELIABILITY (when she says X%, does it happen X% of the time?)
+  forecast  graded  avg forecast  came true  verdict
+  0-20%          2           19%        50%  too few to judge
+  20-40%        58           30%        38%  well calibrated
+  40-60%        59           51%        49%  well calibrated
+  60-80%        62           69%        79%  well calibrated
+  80-100%       21           82%        90%  well calibrated
+
+BRIER SCORE BY WEEK (week starting, by date graded)
+  week of      graded  Cassandra  before recal  Cassandra vs base rate
+  2026-11-30      16      0.226         0.226  n/a
+  2026-12-07      85      0.203         0.194  0.206 vs 0.216 (on 48)
+  2026-12-14      89      0.216         0.212  0.220 vs 0.235 (on 78)
+  2026-12-21      12      0.209         0.225  0.209 vs 0.208 (on 12)
+```
+
+How to read it:
+
+- **Ahead overall, level on news stories.** Skill +0.05 (+0.03 to +0.08) over 138 comparable predictions. Working back from the topics-and-stories table (base-rate Brier = Brier / (1 − skill) for each row; the rows reproduce the report's totals, 0.214 against 0.226), the 104 news-story predictions score 0.218 against 0.221, a skill of about **+0.01**. The 34 topic predictions score 0.202 against 0.243, about +0.17. So the topics supply about five-sixths of the edge, mostly from `TOP5`: 15 of 15 came true, against an average forecast of 65%.
+- **Calibration on news stories is now good.** `TOP5@3` stories: 58% forecast, 60% came true; `SHARE_UP@3` stories: 31% against 29%. The over-confidence seen in the 2.4 replay (53% against 32%) hasn't appeared live. Week-ahead, `TOP5@7` stories are now under-forecast (41% against 54%, on 13).
+- **Live doesn't confirm the replay's edge on news stories.** News-story `TOP5@3` skill was +0.24 in the replay and is +0.02 live; `TOP5@7` +0.12 against +0.02; `SHARE_UP@3` +0.07 against −0.00. The replay was run on the same headlines 2.4 was designed around, so some of its edge is likely to be fit to them.
+- **Topics are under-forecast.** Topic `TOP5` claims came true every time, at 72% (3 days) and 50% (7 days) forecast. Topic `SHARE_UP@3` came true 70% of the time against 28% forecast, but on only 10.
+- **Her first guesses still beat her issued probabilities**: 0.207 against 0.211 on all 202, and in two of the four weeks. A fresh record is a cold start, and in the replay the issued probabilities only drew level from mid-November, once the record was a few weeks long. The next month should settle it.
+- **The evidence has some say on three of four types** (40%, 19% and 55%), but has clearly helped only on `TOP5@3` (0.194 with it against 0.211 without). For `TOP5@7` it has made things worse (0.287 against 0.248), so its weight is 0%.
+- **The interval is optimistic.** 2.4 resamples whole days only. 2.5 also resamples by story; tried on part of the November record, that widened a similar result (+0.03, +0.01 to +0.05) to −0.01 to +0.07. Re-scoring this record under 2.5 will show whether the win holds.
 
 ### What the report looks like
 
@@ -310,6 +402,7 @@ Everything else lives in `Cassandra.java`:
 | Days of runs that momentum compares today with | `MOMENTUM_DAYS` |
 | Comparable predictions needed before `--report` gives a verdict | `MIN_FOR_VERDICT` |
 | Bootstrap resamples for the skill-score interval | `BOOTSTRAP` |
+| Stories needed before the by-story interval is treated as reliable | `MIN_STORIES` |
 | Comparable predictions before a type's skill is coloured in the window | `Gui.MIN_TYPE_SKILL` |
 | The desktop window, its tabs and charts | the `Gui` class at the end of the file |
 | Stopwords, sentiment and domain vocabularies | `STOP`, `NEG`, `POS`, `LEX` |
@@ -508,11 +601,11 @@ Cassandra predicts news *coverage*. If she ever became widely read, her forecast
 ## Known limitations
 
 - **It cannot foresee events.** The predictions are about news coverage (what will be in the headlines, how big it will be, what tone it will have), not about the underlying events. The narrative is template-based and will sound plausible whatever the facts. Do not use any of it for financial, political or safety decisions.
-- **A short live record.** The live figures cover about a month of daily runs, by several versions. Treat them as encouraging, not settled.
-- **Over-confidence about news stories.** On real headlines she still gives news stories too good a chance of lasting and growing (53% against 32% for staying in the top 5 within 3 days, in the 2.4 replay).
+- **A short live record.** The live figures under 2.4 cover under three weeks of grades. Overall she beats the base rate, but on news stories alone she is about level (see [Live track record](#live-track-record)). Treat this as encouraging, not settled.
+- **Little edge on news stories.** Her probabilities about news stories are now well calibrated live, but they barely separate the stories that last from the ones that fade (skill about +0.01 on news stories, December 2026). The over-confidence seen in the 2.4 replay (53% against 32%) hasn't appeared live.
 - **Topics are judged by a simple rule.** In the top 10 on 70% of recent runs; a big story that lasts a fortnight becomes a "topic" too, and a topic that dips for a week stops being one.
 - **Early probabilities are guesses.** Until a prediction type has a few graded results her hand-set first guesses count for most, and with only a handful of results both her probabilities and the track record are statistically noisy.
-- **The interval is approximate.** Resampling by day allows for predictions on the same day being linked, but not for links across days (the same story is predicted about on several days running), so the true uncertainty is somewhat wider.
+- **The interval is approximate.** Resampling by day and by story allows for the two main ways predictions are linked, but not for both at once, nor for links between stories (a big news day can push several stories out of the top 5). With few stories, the by-story range is itself unreliable.
 - **Small groups learn slowly.** Rank and momentum are learned from the record, but a group with few results stays near the type's base rate, so real differences take a few weeks to show; and on short records the groups can disagree in odd ways (a 7-day forecast higher than the 3-day one).
 - **A cold start takes time.** No trend appears until three different days have been recorded, the first grades arrive three days after the first run, and a verdict needs a few weeks.
 - **Old tone predictions hid some misses.** A `TONE_PERSIST` claim (made before 2.3) is voided when its story has fallen below 3 headlines, which is exactly when it is most likely to have failed, so that type looks better than it is. Its replacement, `TONE_HOLDS`, counts a fading story as a miss.
@@ -533,7 +626,8 @@ Planned features, roughly in priority order. None of these are implemented yet.
 
 ### Better learning
 
-- **Less over-confidence about news stories.** Better clues for stories in particular, or a per-kind calibration (topics and stories corrected separately).
+- **A real edge on news stories.** Live under 2.4 she is calibrated on news stories but only about level with the base rate. Better clues for stories in particular, or a per-kind calibration (topics and stories corrected separately; topics are currently under-forecast).
+- **Learning that beats her first guesses.** Live, her first guesses still score better than her issued probabilities (0.207 against 0.211). If that lasts past the cold start, let the weight of her first guess against the record be earned, as the evidence's weight is.
 - **Test the evidence on real headlines.** After a few weeks of live runs, replay the archive to see which evidence (rank, momentum, days in the top 5, trend, tone strength) actually carries information, and drop or add evidence accordingly.
 - **Weigh each clue separately.** 2.3 gives each type's evidence one weight between them. Weighing each clue (rank, momentum, trend …) on its own would keep a useful clue from being silenced by a useless one.
 - **More prediction types.** For example `LEAD` (the leading story will still lead in 3 days), `RISE` (a fast-growing story ranked 6–10 will break into the top 5), or `OUTLETS_UP` (more outlets covering a story in 3 days).
@@ -560,6 +654,15 @@ Planned features, roughly in priority order. None of these are implemented yet.
 Issues and pull requests are welcome. If you change priors, lexicons or templates, include a short before/after example in the PR description, ideally with `--report` output from the same data before and after. Please check that `java Cassandra --selftest` passes, that a 35-day demo simulation (the window's **Run** tab, or `--demo` with `--asof`) still runs, and that its `--report` is no worse than before. After changing how probabilities are made, `--replay` over a real archive is the best test.
 
 ## Version history
+
+### Version 2.5
+
+A stricter margin of error. Until 2.5 the skill score's 90% interval resampled whole days, which allows for predictions made on the same day being linked, but not for the same story being predicted about on several days running. Those predictions also tend to succeed or fail together, so a record with many predictions about a few stories looked more certain than it was.
+
+- **Two intervals, the wider one used** (`skillIntervals`). The interval is bootstrapped by day and by story (`term`), and the verdict uses the lower of the two lower ends and the higher of the two upper ends.
+- **The report shows both**, with the number of days and stories, and warns when there are fewer than 10 stories (`MIN_STORIES`), where resampling so few groups understates the uncertainty.
+- **No change to predictions.** Forecasts, grading and saved files are exactly as in 2.4: 35 demo days give byte-for-byte the same `predictions.tsv`, `history.tsv`, `latest-run.tsv` and archive. The live record carries on unbroken.
+- 25 self-tests pass (one new: six stories predicted on eight days each give a much wider interval by story than by day, the wider range is used, and six stories aren't enough to call her a winner). The new test fails if the by-story interval is dropped.
 
 ### Version 2.4
 
